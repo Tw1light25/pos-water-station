@@ -5,6 +5,7 @@ import { loadProducts, loadSettings } from './store.js';
 import { enqueue, onChange, pendingCount, startAutoFlush } from './queue.js';
 import { errorCard, escapeHtml, peso, renderFooter, renderHeader } from './chrome.js';
 import { computeStoreStatus, describeStatus } from '../shared/store-status.js';
+import { phoneDigits, phoneError } from '../shared/phone.js';
 import { ulid } from '../shared/ids.js';
 
 const app = document.getElementById('app');
@@ -100,7 +101,8 @@ function detailsHtml() {
 
     <div class="field">
       <label class="field__label" for="phone">Phone number <span class="muted">(used to track your order)</span></label>
-      <input class="input" id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="0917 000 0000" required />
+      <input class="input" id="phone" type="tel" inputmode="numeric" autocomplete="tel" maxlength="11"
+        placeholder="09171234567" required />
     </div>
 
     <div class="field ${state.type === 'delivery' ? '' : 'hidden'}" id="address-field">
@@ -261,7 +263,8 @@ async function submit() {
   const note = document.getElementById('note').value.trim();
 
   if (!items.length) return showError('Please choose at least one item.');
-  if (phone.replace(/\D/g, '').length < 7) return showError('Please enter a valid phone number.');
+  const phoneProblem = phoneError(phone);
+  if (phoneProblem) return showError(phoneProblem);
   if (state.type === 'delivery' && !address) return showError('Please enter your delivery address.');
 
   const payload = {

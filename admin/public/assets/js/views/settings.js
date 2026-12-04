@@ -33,7 +33,7 @@ const field = (label, name, value, { type = 'text', hint = '', placeholder = '' 
     ${hint ? `<span class="field__hint">${hint}</span>` : ''}
   </div>`;
 
-export async function render(container, { state, refreshShell }) {
+export async function render(container, { state, refreshShell, isCurrent }) {
   const settings = state.settings ?? {};
   const hours = normalizeHours(settings.hours_json);
 
@@ -444,8 +444,9 @@ export async function render(container, { state, refreshShell }) {
     }
   });
 
-  // Not awaited: the card paints itself once the check answers.
-  wireUpdates(container, { isCurrent });
+  // Paints itself once the check answers; never let a torn-down view reject
+  // unhandled (that looks like a freeze to the user).
+  wireUpdates(container, { isCurrent }).catch(() => {});
 }
 
 /**
@@ -459,6 +460,8 @@ async function wireUpdates(container, { isCurrent }) {
   if (!body) return;
 
   const paint = (info) => {
+    // The view may have been swapped out while the update check was in flight.
+    // Skip only the DOM paint then - this is never a data write.
     if (!isCurrent()) return;
     const current = escapeHtml(info?.current ?? '-');
     const latest = info?.latest ? escapeHtml(info.latest) : null;

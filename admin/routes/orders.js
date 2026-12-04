@@ -9,6 +9,7 @@
 
 import express from 'express';
 import { ulid } from '../../shared/ids.js';
+import { phoneDigits, phoneError } from '../../shared/phone.js';
 import { recordDelete, recordInsert, recordUpdate } from '../sync/outbox.js';
 import { insertInventoryLog } from './products.js';
 
@@ -283,6 +284,12 @@ export function mountOrderRoutes(api, db) {
     const rawItems = Array.isArray(body.items) ? body.items : [];
     if (!rawItems.length) return res.status(400).json({ error: 'Add at least one item.' });
 
+    // Phone is digits only, 11 of them, starting with 09 - enforced here too,
+    // because the API can be called without the form's own checks.
+    const phoneProblem = phoneError(body.customer_phone);
+    if (phoneProblem) return res.status(400).json({ error: phoneProblem });
+    if (body.customer_phone) body.customer_phone = phoneDigits(body.customer_phone);
+
     // Selling more than you have is allowed, but never by accident: the form
     // confirms first and re-sends with allow_over_stock.
     const shortfalls = stockShortfalls(db, rawItems);
@@ -416,7 +423,11 @@ export function mountOrderRoutes(api, db) {
     }
     if (body.order_type && ORDER_TYPES.has(body.order_type)) next.order_type = body.order_type;
     if (body.customer_name !== undefined) next.customer_name = body.customer_name ? String(body.customer_name).trim() : null;
-    if (body.customer_phone !== undefined) next.customer_phone = body.customer_phone ? String(body.customer_phone).trim() : null;
+    if (body.customer_phone !== undefined) {
+      const phoneProblem = phoneError(body.customer_phone);
+      if (phoneProblem) return res.status(400).json({ error: phoneProblem });
+      next.customer_phone = body.customer_phone ? phoneDigits(body.customer_phone) : null;
+    }
     if (body.address !== undefined) next.address = body.address ? String(body.address).trim() : null;
     if (body.note !== undefined) next.note = body.note ? String(body.note).trim() : null;
     if (body.due_date !== undefined) next.due_date = body.due_date ? Number(body.due_date) : null;

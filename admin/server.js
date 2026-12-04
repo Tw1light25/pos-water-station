@@ -69,6 +69,9 @@ app.use(
     secret: process.env.SESSION_SECRET || 'dev-only-change-me',
     resave: false,
     saveUninitialized: false,
+    // `rolling` refreshes the cookie on each request, so a shop that stays busy
+    // never gets signed out mid-shift. An idle admin still expires after 12h.
+    rolling: true,
     cookie: { httpOnly: true, sameSite: 'lax', maxAge: 12 * 60 * 60 * 1000 },
   }),
 );
@@ -79,10 +82,14 @@ mountApi(app, db, sync, backup);
 // Static assets (css / js / img).
 app.use('/assets', express.static(path.join(PUBLIC_DIR, 'assets'), { index: false }));
 
-// Serve the shared store-status module to the browser (single source of truth).
-app.get('/shared/store-status.js', (req, res) => {
+// Serve the shared modules to the browser (single source of truth).
+const SHARED_MODULES = ['store-status.js', 'phone.js'];
+app.get('/shared/:file', (req, res, next) => {
+  if (!SHARED_MODULES.includes(req.params.file)) return next();
   res.type('application/javascript');
-  res.sendFile(path.join(PROJECT_ROOT, 'shared', 'store-status.js'));
+  res.sendFile(path.join(PROJECT_ROOT, 'shared', req.params.file), (error) => {
+    if (error) next();
+  });
 });
 
 // Public page.

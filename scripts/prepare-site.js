@@ -14,7 +14,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FROM = path.join(ROOT, 'shared');
 const TO = path.join(ROOT, 'site', 'assets', 'shared');
 
-const FILES = ['store-status.js', 'ids.js'];
+const FILES = ['store-status.js', 'ids.js', 'phone.js'];
 
 const BANNER = [
   '/* GENERATED FILE - do not edit.',

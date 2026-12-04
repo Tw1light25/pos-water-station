@@ -3,7 +3,7 @@
  * sync indicator. Views are loaded lazily so the shell stays snappy.
  */
 
-import { get, post, put } from './api.js';
+import { get, post, put, isNetworkError } from './api.js';
 import { toast } from './ui.js';
 import { icon, LOGO } from './icons.js';
 import { computeStoreStatus, describeStatus } from '/shared/store-status.js';
@@ -148,10 +148,14 @@ async function toggleStoreStatus() {
   await setStoreOverride(status.isOpen ? 'force_closed' : 'force_open');
 }
 
+let syncInFlight = false;
+
 async function refreshSync() {
   const dot = document.getElementById('sync-dot');
   const label = document.getElementById('sync-label');
   if (!dot || !label) return;
+  // A slow or hung server must never stack up overlapping requests.
+  if (syncInFlight) return;
 
   if (!navigator.onLine) {
     dot.className = 'dot dot--offline';
@@ -159,6 +163,7 @@ async function refreshSync() {
     return;
   }
 
+  syncInFlight = true;
   try {
     const { sync } = await get('/sync');
     const pending = Number(sync?.pending ?? 0);
@@ -176,9 +181,32 @@ async function refreshSync() {
         : 'pending';
       label.textContent = `All saved - synced ${when}`;
     }
-  } catch {
+  } catch (error) {
+    // A 401 has already been handled by api.js (it sends us to /login).
+    if (!isNetworkError(error)) return;
     dot.className = 'dot dot--offline';
-    label.textContent = 'Offline - changes queued';
+    label.textContent = 'Reconnecting…';
+  } finally {
+    syncInFlight = false;
+  }
+}
+
+/**
+ * Re-validate the session periodically. api.js turns a 401 into a trip to
+ * /login; this just makes sure that check actually happens even when no view
+ * is making requests, so an expired session can't leave a stale screen up.
+ */
+let authInFlight = false;
+
+async function revalidateSession() {
+  if (authInFlight) return;
+  authInFlight = true;
+  try {
+    await get('/auth/me');
+  } catch {
+    /* api.js redirects on 401; network blips just retry next tick */
+  } finally {
+    authInFlight = false;
   }
 }
 
@@ -335,6 +363,16 @@ async function boot() {
   });
   window.addEventListener('offline', refreshSync);
 
+  // Waking from sleep (or coming back to a long-idle tab) leaves sockets and
+  // timers stale. Re-check the session and sync so the screen recovers on its
+  // own instead of sitting frozen until someone refreshes.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    revalidateSession();
+    refreshStatus();
+    refreshSync();
+  });
+
   // Setting the hash fires `hashchange`, which renders the route. Only render
   // directly when a hash is already present - otherwise the page would render
   // twice and the two passes would fight over the same chart canvases.
@@ -347,6 +385,8 @@ async function boot() {
   refreshSync();
   setInterval(refreshStatus, 30_000);
   setInterval(refreshSync, 15_000);
+  // Confirm the owner is still signed in even when no view is fetching.
+  setInterval(revalidateSession, 5 * 60 * 1000);
 
   // Update check: shortly after boot, then a few times a day. Never blocking.
   checkForUpdate();

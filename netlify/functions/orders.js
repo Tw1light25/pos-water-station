@@ -14,6 +14,7 @@ import { query, parseJson, getPool } from '../lib/db.js';
 import { fail, handler, json, readJson } from '../lib/http.js';
 import { computeStoreStatus } from '../../shared/store-status.js';
 import { isUlid, ulid } from '../../shared/ids.js';
+import { phoneDigits, phoneError } from '../../shared/phone.js';
 
 export const config = { path: '/api/orders' };
 
@@ -56,9 +57,10 @@ export default handler(async (request) => {
   }
 
   const customerName = String(body.customer_name ?? '').trim() || null;
-  const customerPhone = String(body.customer_phone ?? '').trim();
-  if (customerPhone.replace(/\D/g, '').length < 7) {
-    return fail('Please enter a valid phone number.');
+  const customerPhone = phoneDigits(body.customer_phone);
+  {
+    const problem = phoneError(body.customer_phone);
+    if (problem) return fail(problem);
   }
 
   const orderType = body.order_type === 'delivery' ? 'delivery' : 'walkin';

@@ -13,6 +13,7 @@ import {
   toast,
 } from '../ui.js';
 import { printReceipt } from './receipt.js';
+import { PHONE_DIGITS, phoneDigits, phoneError } from '/shared/phone.js';
 
 export const FULFILLMENT_LABELS = {
   pending: 'Pending',
@@ -55,8 +56,68 @@ function readDiscount(root, subtotal) {
   if (type === 'amount') {
     return { cents: Math.max(0, Math.min(subtotal, toCents(raw))), percent: 0, label: 'flat' };
   }
+  if (type === 'free') {
+    // "N free" waives N units of a product already on the order. It is still a
+    // money discount, so the order maths and receipts change nothing.
+    const count = Math.max(0, Math.round(raw));
+    const productId = root.querySelector('#o-free-product')?.value ?? '';
+    const freeProduct = products.find((p) => p.id === productId);
+    const unit = Number(freeProduct?.price_cents) || 0;
+    return {
+      cents: Math.max(0, Math.min(subtotal, count * unit)),
+      percent: 0,
+      label: count > 0 ? `${count} free` : 'free',
+      free: { count, product: freeProduct ?? null, unit },
+    };
+  }
   return { cents: 0, percent: 0, label: '' };
 }
+
+/**
+ * The product lines actually on this order, one entry per product.
+ *
+ * The same product on two lines is combined, because a giveaway is counted
+ * against the product ("30 bottles"), not against a particular line.
+ */
+function freeCandidates(items) {
+  const totals = new Map();
+  for (const item of items) {
+    if (!item.product_id || item.qty <= 0) continue;
+    const product = products.find((p) => p.id === item.product_id);
+    if (!product) continue;
+    const existing = totals.get(item.product_id);
+    if (existing) existing.qty += item.qty;
+    else totals.set(item.product_id, { product, qty: item.qty });
+  }
+  return [...totals.values()];
+}
+
+/** Keep the free-item dropdown in step with the cart. */
+function refreshFreeOptions(root, state) {
+  const select = root.querySelector('#o-free-product');
+  if (!select) return;
+  const candidates = freeCandidates(state.items);
+  const previous = select.value;
+
+  if (!candidates.length) {
+    select.innerHTML = '<option value="">Add items first</option>';
+    select.disabled = true;
+    return;
+  }
+
+  select.disabled = false;
+  select.innerHTML = candidates
+    .map(
+      ({ product, qty }) =>
+        `<option value="${product.id}">${escapeHtml(product.name)} — ${qty} ordered @ ${peso(product.price_cents)}</option>`,
+    )
+    .join('');
+
+  // Keep the cashier's choice if it is still on the order.
+  select.value = candidates.some((c) => c.product.id === previous) ? previous : candidates[0].product.id;
+}
+
+
 
 /* ------------------------------------------------------------ order builder */
 
@@ -135,7 +196,9 @@ function openOrderModal(onDone) {
       </div>
       <div class="field">
         <label class="field__label" for="o-phone">Phone</label>
-        <input class="input" id="o-phone" placeholder="0917 000 0000" />
+        <input class="input" id="o-phone" type="tel" inputmode="numeric" autocomplete="tel"
+          maxlength="${PHONE_DIGITS}" placeholder="09171234567" />
+        <span class="field__hint" id="o-phone-hint">11 digits, starting with 09</span>
       </div>
     </div>
     <div class="grid grid--2" style="gap: 0 14px">
@@ -166,11 +229,16 @@ function openOrderModal(onDone) {
           <option value="none">No discount</option>
           <option value="percent">Percent (%)</option>
           <option value="amount">Flat amount (₱)</option>
+          <option value="free">Free items</option>
         </select>
         <input class="input" id="o-discount-value" type="number" step="0.01" min="0" value="0"
           style="width: 110px" disabled />
         <input class="input" id="o-discount-reason" list="discount-reasons" placeholder="Reason (optional)"
           style="flex: 1; min-width: 120px" />
+      </div>
+      <div class="row hidden" id="o-free-row" style="gap: 8px; margin-top: 8px">
+        <select class="select" id="o-free-product" style="flex: 1; min-width: 0"></select>
+        <span class="muted" id="o-free-hint" style="font-size: 11.5px; min-width: 150px"></span>
       </div>
       <datalist id="discount-reasons">
         <option value="Senior citizen"></option>
@@ -249,6 +317,20 @@ function openOrderModal(onDone) {
             toast('Add at least one item', 'error');
             return;
           }
+
+          const phoneProblem = phoneError(payload.customer_phone);
+          if (phoneProblem) {
+            toast(phoneProblem, 'error');
+            root.querySelector('#o-phone').focus();
+            return;
+          }
+          payload.customer_phone = phoneDigits(payload.customer_phone);
+
+          // A free-item discount must name what is free, so the receipt and the
+          // discount report explain themselves without the cashier typing it.
+          if (discount.free?.count > 0 && !payload.discount_reason.trim()) {
+            payload.discount_reason = `${discount.free.count} free - ${discount.free.product?.name ?? 'item'}`;
+          }
           try {
             const created = await post('/orders', payload);
             close();
@@ -326,6 +408,16 @@ function openOrderModal(onDone) {
         });
         renderLines();
         renderTotals();
+        // The free-item dropdown lists cart lines, so it follows every change.
+        if (root.querySelector('#o-discount-type').value === 'free') {
+          refreshFreeOptions(root, state);
+          const ordered =
+            freeCandidates(state.items).find(
+              (c) => c.product.id === root.querySelector('#o-free-product').value,
+            )?.qty ?? 0;
+          const qty = root.querySelector('#o-discount-value');
+          if (Math.round(Number(qty.value) || 0) > ordered) qty.value = ordered;
+        }
       }
 
       function renderLines() {
@@ -373,11 +465,37 @@ function openOrderModal(onDone) {
 
         root.querySelector('#o-subtotal').textContent = peso(subtotal);
         root.querySelector('#o-discount-label').textContent =
-          discount.percent > 0 ? `Discount (${discount.percent}%)` : 'Discount';
+          discount.percent > 0
+            ? `Discount (${discount.percent}%)`
+            : discount.free?.count > 0
+              ? `Discount (${discount.label})`
+              : 'Discount';
         root.querySelector('#o-discount-view').textContent =
           discount.cents > 0 ? `-${peso(discount.cents)}` : peso(0);
         root.querySelector('#o-discount-view').style.color =
           discount.cents > 0 ? 'var(--purple)' : 'inherit';
+
+        // "3 × Bottle 500ml = ₱45.00 off", capped at what is actually ordered.
+        const freeHint = root.querySelector('#o-free-hint');
+        if (freeHint) {
+          const candidate = discount.free
+            ? freeCandidates(state.items).find((c) => c.product.id === discount.free.product?.id)
+            : null;
+          const ordered = candidate?.qty ?? 0;
+          const max = root.querySelector('#o-discount-value');
+
+          if (max && discount.free) max.max = ordered || '';
+
+          if (discount.free && discount.free.count > 0 && discount.free.product) {
+            const over = discount.free.count > ordered;
+            freeHint.textContent = over
+              ? `Only ${ordered} ordered — ${ordered} can be free`
+              : `${discount.free.count} × ${discount.free.product.name} = ${peso(discount.cents)} off`;
+            freeHint.style.color = over ? 'var(--red)' : 'var(--muted)';
+          } else {
+            freeHint.textContent = '';
+          }
+        }
         root.querySelector('#o-fee-view').textContent = peso(fee);
         root.querySelector('#o-total').textContent = peso(total);
         root.querySelector('#o-change').textContent = peso(change);
@@ -393,20 +511,77 @@ function openOrderModal(onDone) {
       root.querySelector('#o-fee').addEventListener('input', renderTotals);
       root.querySelector('#o-payment').addEventListener('input', renderTotals);
 
+      // Phone: digits only, capped at 11, with a live hint instead of a silent block.
+      const phoneInput = root.querySelector('#o-phone');
+      const phoneHint = root.querySelector('#o-phone-hint');
+      const syncPhone = () => {
+        const digits = phoneDigits(phoneInput.value);
+        if (phoneInput.value !== digits) phoneInput.value = digits;
+        const problem = phoneError(digits);
+        if (!digits) {
+          phoneHint.textContent = `${PHONE_DIGITS} digits, starting with 09`;
+          phoneHint.style.color = 'var(--muted)';
+        } else if (problem) {
+          phoneHint.textContent = problem;
+          phoneHint.style.color = 'var(--red)';
+        } else {
+          phoneHint.textContent = 'OK';
+          phoneHint.style.color = 'var(--green)';
+        }
+      };
+      phoneInput.addEventListener('input', syncPhone);
+      phoneInput.addEventListener('paste', () => setTimeout(syncPhone, 0));
+      syncPhone();
+
       const discountType = root.querySelector('#o-discount-type');
       const discountValue = root.querySelector('#o-discount-value');
+      const freeRow = root.querySelector('#o-free-row');
+      const freeProduct = root.querySelector('#o-free-product');
+
+      const syncFreeRow = () => {
+        const isFree = discountType.value === 'free';
+        freeRow.classList.toggle('hidden', !isFree);
+        discountValue.placeholder = isFree ? 'How many' : '';
+        discountValue.step = isFree ? '1' : '0.01';
+        if (isFree) refreshFreeOptions(root, state);
+        else discountValue.removeAttribute('max');
+      };
+
+      /** Never let the free quantity outrun what is on the order. */
+      const clampFreeQty = () => {
+        if (discountType.value !== 'free') return;
+        const candidate = freeCandidates(state.items).find(
+          (c) => c.product.id === root.querySelector('#o-free-product').value,
+        );
+        const ordered = candidate?.qty ?? 0;
+        const current = Math.round(Number(discountValue.value) || 0);
+        if (current > ordered) discountValue.value = ordered;
+        if (current < 0) discountValue.value = 0;
+      };
 
       discountType.addEventListener('change', () => {
         const chosen = discountType.value !== 'none';
         discountValue.disabled = !chosen;
-        if (chosen && !(Number(discountValue.value) > 0)) {
+        if (discountType.value === 'free') {
+          refreshFreeOptions(root, state);
+          discountValue.value = 1;
+        } else if (chosen && !(Number(discountValue.value) > 0)) {
           discountValue.value = discountType.value === 'percent' ? 20 : '';
         }
         if (!chosen) discountValue.value = 0;
+        syncFreeRow();
         renderTotals();
       });
 
-      discountValue.addEventListener('input', renderTotals);
+      freeProduct.addEventListener('change', () => {
+        clampFreeQty();
+        renderTotals();
+      });
+
+      discountValue.addEventListener('input', () => {
+        clampFreeQty();
+        renderTotals();
+      });
       root.querySelector('#o-discount-reason').addEventListener('input', renderTotals);
 
       root.querySelectorAll('[data-discount]').forEach((button) => {
@@ -414,6 +589,7 @@ function openOrderModal(onDone) {
           discountType.value = 'percent';
           discountValue.disabled = false;
           discountValue.value = button.dataset.discount;
+          syncFreeRow();
           renderTotals();
         });
       });
@@ -421,6 +597,10 @@ function openOrderModal(onDone) {
         state.items.push({ product_id: products[0]?.id ?? '', qty: 1 });
         renderItems();
       });
+
+      // Start with the cart's own lines in the free-item picker.
+      refreshFreeOptions(root, state);
+      syncFreeRow();
 
       renderItems();
     },
